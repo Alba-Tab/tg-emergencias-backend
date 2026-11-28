@@ -190,4 +190,29 @@ class LoQueNoSeResuelveTest {
 		assertThat(LoQueNoSeResuelve.esperaAlTestigo(null, AHORA)).isFalse();
 	}
 
+	@Test
+	@Tag("PB-38")
+	@DisplayName("PB-38 · una condición queda resuelta por un hecho si la decide el testigo o la cuenta de afectados; lo que estima el modelo no")
+	void resueltasPorUnHecho() {
+		List<Veredicto> veredictos = List.of(
+				new Veredicto(ATRAPADA, ResultadoDeCondicion.CUMPLIDA, FuenteDelVeredicto.TESTIGO, null,
+						RespuestaDelTestigo.SI, false),
+				new Veredicto("VARIOS_HERIDOS", ResultadoDeCondicion.NO_CUMPLIDA, FuenteDelVeredicto.REGLA, null, null,
+						false),
+				new Veredicto(FUEGO, ResultadoDeCondicion.NO_CUMPLIDA, FuenteDelVeredicto.MODELO, 0.1, null, true),
+				new Veredicto("NO_RESPIRA", ResultadoDeCondicion.EN_DUDA, FuenteDelVeredicto.MODELO, 0.4, null, true),
+				new Veredicto("SANGRADO", ResultadoDeCondicion.CUMPLIDA, FuenteDelVeredicto.CENTRAL, null, null, false));
+
+		assertThat(LoQueNoSeResuelve.resueltasPorUnHecho(veredictos)).containsExactly(ATRAPADA, "VARIOS_HERIDOS");
+	}
+
+	@Test
+	@DisplayName("PB-40 · lo que concluyó el agente queda viejo si después de lo último que vio llegó otro dato del suceso")
+	void conclusionesViejas() {
+		assertThat(LoQueNoSeResuelve.conclusionesViejas(10L, 12L)).isTrue();
+		assertThat(LoQueNoSeResuelve.conclusionesViejas(12L, 12L)).isFalse();
+		assertThat(LoQueNoSeResuelve.conclusionesViejas(null, 12L)).isFalse();
+		assertThat(LoQueNoSeResuelve.conclusionesViejas(12L, null)).isFalse();
+	}
+
 }

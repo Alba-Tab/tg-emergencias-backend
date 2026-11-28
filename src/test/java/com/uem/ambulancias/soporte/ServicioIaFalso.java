@@ -61,6 +61,7 @@ public class ServicioIaFalso
 	private final Map<String, ConclusionesRecibidas.Conclusion> conclusiones = new ConcurrentHashMap<>();
 	private volatile boolean razonadorEncendido;
 	private volatile FalloDelServicioIa falloDelRazonamiento;
+	private volatile Runnable mientrasRazona;
 	private final List<List<String>> textosEmbebidos = new CopyOnWriteArrayList<>();
 	private volatile boolean embeddingsEncendidos;
 	private volatile FalloDelServicioIa falloDeLosEmbeddings;
@@ -129,6 +130,11 @@ public class ServicioIaFalso
 	@Override
 	public ConclusionesRecibidas razonar(PedidoDeRazonamiento pedido) {
 		razonamientosPedidos.add(pedido);
+		Runnable enElMedio = mientrasRazona;
+		mientrasRazona = null;
+		if (enElMedio != null) {
+			enElMedio.run();
+		}
 		if (falloDelRazonamiento != null) {
 			throw falloDelRazonamiento;
 		}
@@ -143,6 +149,11 @@ public class ServicioIaFalso
 	/** Desde ahora hay un agente al que pedirle razonamientos. */
 	public void encenderRazonador() {
 		razonadorEncendido = true;
+	}
+
+	/** Lo próximo que razone el agente tarda lo suficiente para que en el medio pase eso, una sola vez. */
+	public void mientrasRazona(Runnable algo) {
+		mientrasRazona = algo;
 	}
 
 	/** Desde ahora, el agente concluye eso sobre esa condición. */
@@ -303,6 +314,7 @@ public class ServicioIaFalso
 		conclusiones.clear();
 		razonadorEncendido = false;
 		falloDelRazonamiento = null;
+		mientrasRazona = null;
 		textosEmbebidos.clear();
 		embeddingsEncendidos = false;
 		falloDeLosEmbeddings = null;

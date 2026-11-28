@@ -441,6 +441,43 @@ class RazonamientoDelAgenteIT extends PruebaIT {
 	}
 
 	@Test
+	@DisplayName("PB-40 · CP-40-12 · si mientras el agente razona llega un dato que no vio, lo que concluyó no se aplica ni se le pasa a nadie: el caso se vuelve a evaluar con el dato nuevo")
+	void unDatoQueElAgenteNoVio() throws Exception {
+		ia.concluir(ATRAPADA, ConclusionDelAgente.NO_CUMPLE, "En la foto no se ve a nadie adentro.", "evidencia");
+		Ciudadano ciudadano = escenario.ciudadano();
+		Alerta alerta = casoEnDuda(ciudadano);
+		// Mientras el agente piensa, el testigo contesta que sí hay alguien atrapado.
+		ia.mientrasRazona(() -> {
+			try {
+				responder(ciudadano, alerta, ATRAPADA, "SI");
+			} catch (Exception error) {
+				throw new IllegalStateException(error);
+			}
+		});
+
+		razonador.barrer();
+
+		// Nada de lo que concluyó con datos viejos se aplica ni se deriva.
+		derivaciones(alerta.incidenteId()).andExpect(jsonPath("$.length()").value(0));
+		bitacora(alerta.incidenteId())
+				.andExpect(jsonPath(RAZONADO + ".datos.llegoUnDatoNuevo").value(true))
+				.andExpect(jsonPath(DECIDIDA).isEmpty());
+
+		evaluador.barrer();
+
+		// La evaluación siguiente toma la respuesta del testigo y le pide al agente solo lo que sigue en duda.
+		pedir(get("/incidentes/" + alerta.incidenteId() + "/evaluaciones"), escenario.admin())
+				.andExpect(jsonPath("$[-1:].veredictos[?(@.condicion == 'PERSONA_ATRAPADA')].resultado").value("CUMPLIDA"))
+				.andExpect(jsonPath("$[-1:].veredictos[?(@.condicion == 'PERSONA_ATRAPADA')].fuente").value("TESTIGO"));
+		pedir(get("/incidentes/" + alerta.incidenteId()), escenario.admin())
+				.andExpect(jsonPath("$.unidadesRequeridas").value(2));
+		razonamientos(alerta.incidenteId())
+				.andExpect(jsonPath("$.length()").value(2))
+				.andExpect(jsonPath("$[1].condiciones.length()").value(1))
+				.andExpect(jsonPath("$[1].condiciones[0].codigo").value(CONTRADICCION));
+	}
+
+	@Test
 	@DisplayName("PB-40 · CP-40-05 · los razonamientos de un incidente solo los ve la central")
 	void soloLaCentral() throws Exception {
 		Ciudadano ciudadano = escenario.ciudadano();

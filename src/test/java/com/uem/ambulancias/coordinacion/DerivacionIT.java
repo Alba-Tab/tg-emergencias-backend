@@ -485,6 +485,51 @@ class DerivacionIT extends PruebaIT {
 	}
 
 	@Test
+	@DisplayName("PB-38 · CP-38-13 · si el testigo contesta mientras la condición espera a una persona, la derivación se retira y la persona ya no puede pisar lo que dijo")
+	void elTestigoContestaMientrasEsperaAUnaPersona() throws Exception {
+		escenario.protocoloVigente();
+		Ciudadano ciudadano = escenario.ciudadano();
+		Alerta alerta = escenario.alertarCon(ciudadano, ACCIDENTE);
+		long derivacionId = derivarPorFaltaDeRespuesta(alerta);
+
+		responder(ciudadano, alerta, ATRAPADA, "SI");
+		evaluador.barrer();
+
+		pedir(get("/derivaciones/" + derivacionId), escenario.admin())
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.estado").value("RETIRADA"));
+		pendientes().andExpect(jsonPath("$.length()").value(0));
+		bitacora(alerta.incidenteId())
+				.andExpect(jsonPath("$[?(@.tipo == 'DERIVACION_RETIRADA')].datos.razon").value("condicion_resuelta"))
+				.andExpect(jsonPath("$[?(@.tipo == 'DERIVACION_RETIRADA')].datos.condicion").value(ATRAPADA));
+		decidir(derivacionId, "NO_SE_CUMPLE", "Me dijeron que no")
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.codigo").value("DERIVACION_CERRADA"));
+		evaluaciones(alerta.incidenteId())
+				.andExpect(jsonPath("$[-1:].veredictos[?(@.condicion == 'PERSONA_ATRAPADA')].resultado").value("CUMPLIDA"))
+				.andExpect(jsonPath("$[-1:].veredictos[?(@.condicion == 'PERSONA_ATRAPADA')].fuente").value("TESTIGO"));
+	}
+
+	@Test
+	@DisplayName("PB-38 · CP-38-14 · lo que solo estimó el modelo no retira la derivación: la decisión sigue en manos de la persona")
+	void unaEstimacionNoRetiraLaDerivacion() throws Exception {
+		escenario.protocoloVigente();
+		Ciudadano ciudadano = escenario.ciudadano();
+		Alerta alerta = escenario.alertarCon(ciudadano, ACCIDENTE);
+		long derivacionId = derivarPorFaltaDeRespuesta(alerta);
+
+		// Llega otro dato y el modelo ahora descarta la condición, pero eso no es un hecho que la resuelva.
+		ia.responderProbabilidad(ATRAPADA, 0.1);
+		pedir(post("/alertas/" + alerta.alertaId() + "/detalles"), ciudadano.token(),
+				Json.objeto("cantidadAfectados", 1)).andExpect(status().isOk());
+		evaluador.barrer();
+
+		pedir(get("/derivaciones/" + derivacionId), escenario.admin())
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.estado").value("ABIERTA"));
+	}
+
+	@Test
 	@DisplayName("PB-38 · CP-38-11 · las derivaciones solo las ve y las contesta la central")
 	void soloLaCentral() throws Exception {
 		escenario.protocoloVigente();
