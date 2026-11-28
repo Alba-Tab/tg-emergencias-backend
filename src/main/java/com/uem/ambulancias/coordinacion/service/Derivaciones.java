@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import com.uem.ambulancias.comun.error.NoEncontradoException;
 import com.uem.ambulancias.coordinacion.domain.Derivacion;
@@ -58,6 +59,9 @@ import tools.jackson.databind.node.ObjectNode;
 @RequiredArgsConstructor
 public class Derivaciones {
 
+	/** Por qué se retira una condición que esperaba a una persona: la resolvió un hecho en el medio. */
+	public static final String CONDICION_RESUELTA = "condicion_resuelta";
+
 	private final DerivacionRepository derivaciones;
 	private final IncidenteRepository incidentes;
 	private final AtencionRepository atenciones;
@@ -96,6 +100,32 @@ public class Derivaciones {
 						"evaluacionId", evaluacion == null ? null : evaluacion.getId()));
 		eventos.publishEvent(new DerivacionCambiada(derivacion.getId()));
 		return Optional.of(derivacion);
+	}
+
+	/**
+	 * Retira las condiciones que esperaban a una persona y que en el medio quedaron resueltas por un hecho: el testigo
+	 * contestó, o se supo cuántos afectados hay. La persona ya no tiene nada que decidir, y si eligiera igual, su
+	 * respuesta pisaría lo que dijo el testigo. El incidente llega bloqueado por quien llama.
+	 */
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void retirarResueltas(Incidente incidente, Set<String> condiciones, Instant ahora) {
+		if (condiciones.isEmpty()) {
+			return;
+		}
+		for (Derivacion derivacion : derivaciones.buscarAbiertasDeIncidente(incidente.getId())) {
+			if (derivacion.getMotivo() != MotivoDeDerivacion.CONDICION_SIN_RESOLVER
+					|| !condiciones.contains(derivacion.getCondicion())) {
+				continue;
+			}
+			derivacion.retirar(CONDICION_RESUELTA, ahora);
+			bitacora.anotar(incidente, null, TipoEventoDelCaso.DERIVACION_RETIRADA, OrigenDelEvento.SISTEMA, ahora,
+					BitacoraDelCaso.datos(
+							"derivacionId", derivacion.getId(),
+							"motivo", derivacion.getMotivo().name(),
+							"condicion", derivacion.getCondicion(),
+							"razon", CONDICION_RESUELTA));
+			eventos.publishEvent(new DerivacionCambiada(derivacion.getId()));
+		}
 	}
 
 	/** Si ese asunto del incidente ya se le pasó a una persona, haya terminado como haya terminado. */

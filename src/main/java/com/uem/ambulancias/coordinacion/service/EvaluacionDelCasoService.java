@@ -223,6 +223,7 @@ public class EvaluacionDelCasoService {
 						"tipoDeSuceso", tipo.getCodigo(),
 						"veredictos", detalle));
 		aplicarPlan(evaluacion, incidente, tipo, veredictos, false);
+		derivaciones.retirarResueltas(incidente, LoQueNoSeResuelve.resueltasPorUnHecho(veredictos), ahora);
 		formulario.preguntar(incidente, porPreguntar(tipo, veredictos), evaluacion.getId());
 		derivarLoQueNoSeResuelve(evaluacion, incidente, tipo, veredictos, hechos, ahora);
 	}

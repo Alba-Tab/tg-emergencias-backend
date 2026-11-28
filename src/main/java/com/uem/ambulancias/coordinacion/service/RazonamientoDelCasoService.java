@@ -225,7 +225,8 @@ public class RazonamientoDelCasoService {
 	/**
 	 * Llegaron las conclusiones del agente. Lo que resolvió queda decidido, con su porqué; si la condición se cumple,
 	 * el incidente pasa a necesitar lo que el protocolo le asigna. Lo que dejó sin resolver, y el «no se cumple» de una
-	 * condición roja, va a una persona; si el testigo todavía puede contestar, recién cuando venza su plazo.
+	 * condición roja, va a una persona; si el testigo todavía puede contestar, recién cuando venza su plazo. Si mientras
+	 * razonaba llegó un dato del suceso que no vio, sus conclusiones quedan guardadas pero no se aplican.
 	 */
 	@Transactional
 	public void concluir(Long razonamientoId, ConclusionesRecibidas recibidas, long milisegundos) {
@@ -258,13 +259,24 @@ public class RazonamientoDelCasoService {
 			razonamiento.descartar(motivo, ahora);
 			return;
 		}
+		boolean viejas = LoQueNoSeResuelve.conclusionesViejas(razonamiento.getHastaEvento(),
+				armador.ultimoDatoDelSuceso(incidente.getId()));
 		bitacora.anotar(incidente, null, TipoEventoDelCaso.RAZONAMIENTO_DEL_AGENTE, OrigenDelEvento.AGENTE, ahora,
 				BitacoraDelCaso.datos(
 						"razonamientoId", razonamiento.getId(),
 						"modelo", recibidas.modelo(),
 						"herramientas", recibidas.herramientas(),
 						"pedidosAlModelo", recibidas.pedidosAlModelo(),
-						"conclusiones", detalle));
+						"conclusiones", detalle,
+						"llegoUnDatoNuevo", viejas ? Boolean.TRUE : null));
+		if (viejas) {
+			// Razonó sin ver lo último que pasó: no se aplica ni se deriva nada de lo que dijo. La evaluación que sigue
+			// lo mira todo con el dato nuevo, y si hace falta le vuelve a pedir al agente.
+			log.info("El razonamiento {} terminó con un dato nuevo que no vio: sus conclusiones no se aplican.",
+					razonamiento.getId());
+			volverAEvaluar(incidente, ahora);
+			return;
+		}
 		TipoDeSuceso tipo = tipoDe(incidente);
 		ArmadorDelEstado.EstadoArmado armado = armador.armar(incidente, tipo);
 		for (JsonNode pedida : json.readTree(razonamiento.getCondiciones())) {
@@ -342,6 +354,12 @@ public class RazonamientoDelCasoService {
 		}
 		razonamiento.fallar(error, ahora);
 		if (cola.motivoParaNoEvaluar(incidente) != null) {
+			return;
+		}
+		if (LoQueNoSeResuelve.conclusionesViejas(razonamiento.getHastaEvento(),
+				armador.ultimoDatoDelSuceso(incidente.getId()))) {
+			// Mientras fallaba llegó un dato nuevo: la evaluación que sigue decide con él qué le queda a una persona.
+			volverAEvaluar(incidente, ahora);
 			return;
 		}
 		ArmadorDelEstado.EstadoArmado armado = armador.armar(incidente, tipoDe(incidente));
