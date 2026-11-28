@@ -49,8 +49,36 @@ class PrioridadDelIncidenteIT extends PruebaIT {
 			]}
 			""";
 
+	/** Un accidente en el que la condición roja pide una unidad tipo III y la de atrapado pide una más. */
+	private static final String PROTOCOLO_CON_TIPO = """
+			{"nota": "Protocolo de prueba con tipo de unidad", "tipos": [
+			  {"codigo": "ACCIDENTE_DE_TRANSITO", "nombre": "Accidente de tránsito", "condiciones": [
+			    {"codigo": "NO_RESPIRA", "enunciado": "Hay una persona que no respira",
+			     "pregunta": "¿Hay alguien que no respira?", "umbralActuar": 0.8, "umbralPreguntar": 0.4,
+			     "prioridad": "ROJA", "tipoMinimo": "III"},
+			    {"codigo": "PERSONA_ATRAPADA", "enunciado": "Hay una persona atrapada",
+			     "pregunta": "¿Hay alguien atrapado?", "umbralActuar": 0.8, "umbralPreguntar": 0.4,
+			     "unidadesAdicionales": 1}
+			  ]}
+			]}
+			""";
+
 	@Autowired
 	private EvaluadorDeCasos evaluador;
+
+	private void responderUna(Ciudadano ciudadano, Alerta alerta, String condicion, String valor) throws Exception {
+		pedir(post("/alertas/" + alerta.alertaId() + "/respuestas"), ciudadano.token(),
+				"{\"respuestas\": [" + Json.objeto("condicion", condicion, "valor", valor) + "]}")
+				.andExpect(status().isOk());
+	}
+
+	/** La unidad termina lo que estaba haciendo y queda libre. */
+	private void terminarYLiberar(Paramedico paramedico, long atencion, long centro) throws Exception {
+		escenario.hastaElHospital(paramedico, atencion);
+		pedir(post("/atenciones/" + atencion + "/entrega"), paramedico.token(), Json.objeto("latitud",
+				Escenario.LATITUD, "longitud", Escenario.LONGITUD, "centroSaludId", centro)).andExpect(status().isOk());
+		escenario.liberar(paramedico, atencion);
+	}
 
 	/** Contesta las dos preguntas del accidente de una vez. */
 	private void responder(Ciudadano ciudadano, Alerta alerta, String noRespira, String consciente) throws Exception {
@@ -209,6 +237,79 @@ class PrioridadDelIncidenteIT extends PruebaIT {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.incidenteId").value(rojo.incidenteId()))
 				.andExpect(jsonPath("$.prioridad").value("ROJA"));
+	}
+
+	@Test
+	@DisplayName("PB-43 · CP-43-06 · al liberarse una unidad va primero al incidente que no tiene ninguna, aunque otro que ya tiene una y pide otra espere hace más")
+	void primeroElQueNoTieneNinguna() throws Exception {
+		escenario.modoDeDespacho("ASIGNACION");
+		escenario.publicarProtocolo(PROTOCOLO_CON_TIPO);
+		long centro = escenario.centroDeSalud("Hospital Japonés", true);
+		Paramedico ocupada = escenario.unidadParaTraslados("II", Escenario.CIEN_METROS);
+		escenario.alertar(escenario.ciudadano());
+		long otraAtencion = confirmar(ocupada);
+		// Un accidente con alguien atrapado: ya va una unidad y pide otra.
+		Paramedico primera = escenario.unidadParaTraslados("II", 2 * Escenario.CIEN_METROS);
+		Ciudadano testigo = escenario.ciudadano();
+		Alerta conUna = accidenteEn(testigo, Escenario.LATITUD + 0.01);
+		confirmar(primera);
+		responderUna(testigo, conUna, "PERSONA_ATRAPADA", "SI");
+		evaluador.barrer();
+		incidente(conUna.incidenteId()).andExpect(jsonPath("$.unidadesRequeridas").value(2));
+		// Después llega otro caso, que no tiene a nadie.
+		Alerta sinNinguna = escenario.alertar(escenario.ciudadano(), Escenario.LATITUD - 0.01, Escenario.LONGITUD);
+
+		terminarYLiberar(ocupada, otraAtencion, centro);
+
+		oferta(ocupada)
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.incidenteId").value(sinNinguna.incidenteId()));
+	}
+
+	@Test
+	@DisplayName("PB-43 · CP-43-07 · si una unidad ya llegó al lugar, el tipo pedido deja de buscarse: la tripulación vuelve a clasificar allí")
+	void conUnaUnidadEnElLugarElTipoNoSeBusca() throws Exception {
+		escenario.modoDeDespacho("ASIGNACION");
+		escenario.publicarProtocolo(PROTOCOLO_CON_TIPO);
+		long centro = escenario.centroDeSalud("Hospital Japonés", true);
+		Paramedico avanzada = escenario.unidadParaTraslados("III", Escenario.CIEN_METROS);
+		escenario.alertar(escenario.ciudadano());
+		long otraAtencion = confirmar(avanzada);
+		Paramedico basica = escenario.unidadParaTraslados("II", 2 * Escenario.CIEN_METROS);
+		Ciudadano testigo = escenario.ciudadano();
+		Alerta rojo = accidenteEn(testigo, Escenario.LATITUD + 0.01);
+		long atencion = confirmar(basica);
+		responderUna(testigo, rojo, NO_RESPIRA, "SI");
+		evaluador.barrer();
+		incidente(rojo.incidenteId())
+				.andExpect(jsonPath("$.prioridad").value("ROJA"))
+				.andExpect(jsonPath("$.tipoMinimoRequerido").value("III"));
+
+		escenario.marcar(basica, atencion, "llegada");
+		terminarYLiberar(avanzada, otraAtencion, centro);
+
+		oferta(avanzada).andExpect(status().isNoContent());
+	}
+
+	@Test
+	@DisplayName("PB-43 · CP-43-08 · la asignación que iba solo por el tipo se retira cuando la unidad que ya iba llega al lugar")
+	void laQueIbaPorElTipoSeRetira() throws Exception {
+		escenario.modoDeDespacho("ASIGNACION");
+		escenario.publicarProtocolo(PROTOCOLO_CON_TIPO);
+		Paramedico basica = escenario.unidadParaTraslados("II", 2 * Escenario.CIEN_METROS);
+		Paramedico avanzada = escenario.unidadParaTraslados("III", -3 * Escenario.CIEN_METROS);
+		Ciudadano testigo = escenario.ciudadano();
+		Alerta rojo = accidenteEn(testigo, Escenario.LATITUD + 0.01);
+		long atencion = confirmar(basica);
+		responderUna(testigo, rojo, NO_RESPIRA, "SI");
+		evaluador.barrer();
+		oferta(avanzada).andExpect(status().isOk()).andExpect(jsonPath("$.incidenteId").value(rojo.incidenteId()));
+
+		escenario.marcar(basica, atencion, "llegada");
+
+		oferta(avanzada).andExpect(status().isNoContent());
+		bitacora(rojo.incidenteId())
+				.andExpect(jsonPath("$[?(@.tipo == 'ASIGNACION_RETIRADA')]", hasSize(1)));
 	}
 
 }

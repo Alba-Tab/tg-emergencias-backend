@@ -3,11 +3,13 @@ package com.uem.ambulancias.coordinacion.service;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 import com.uem.ambulancias.coordinacion.domain.ConclusionDelAgente;
+import com.uem.ambulancias.coordinacion.domain.FuenteDelVeredicto;
 import com.uem.ambulancias.coordinacion.domain.ResultadoDeCondicion;
 import com.uem.ambulancias.protocolo.domain.Condicion;
 import com.uem.ambulancias.protocolo.domain.Prioridad;
@@ -149,6 +151,36 @@ public final class LoQueNoSeResuelve {
 	/** Si el testigo todavía tiene tiempo de contestar. */
 	public static boolean esperaAlTestigo(Instant esperaHasta, Instant ahora) {
 		return esperaHasta != null && ahora.isBefore(esperaHasta);
+	}
+
+	/**
+	 * Las condiciones que quedaron resueltas por un hecho: lo que respondió el testigo o la cuenta de afectados. Si
+	 * una de ellas esperaba a una persona, esa persona ya no tiene nada que decidir. Lo que estimó el modelo no cuenta:
+	 * una estimación no le quita la decisión a quien la tiene en la mano.
+	 */
+	public static Set<String> resueltasPorUnHecho(List<Veredicto> veredictos) {
+		Set<String> resueltas = new LinkedHashSet<>();
+		for (Veredicto veredicto : veredictos) {
+			boolean porUnHecho = veredicto.fuente() == FuenteDelVeredicto.TESTIGO
+					|| veredicto.fuente() == FuenteDelVeredicto.REGLA;
+			boolean resuelta = veredicto.resultado() == ResultadoDeCondicion.CUMPLIDA
+					|| veredicto.resultado() == ResultadoDeCondicion.NO_CUMPLIDA;
+			if (porUnHecho && resuelta) {
+				resueltas.add(veredicto.condicion());
+			}
+		}
+		return resueltas;
+	}
+
+	/**
+	 * Si lo que concluyó el agente ya quedó viejo: mientras razonaba llegó un dato del suceso que él no vio. Sus
+	 * conclusiones se guardan, pero no se aplican ni se derivan: el caso se vuelve a evaluar con el dato nuevo.
+	 *
+	 * @param hastaEvento   el último dato que vio el agente
+	 * @param ultimoDato    el último dato del suceso que hay ahora
+	 */
+	public static boolean conclusionesViejas(Long hastaEvento, Long ultimoDato) {
+		return hastaEvento != null && ultimoDato != null && ultimoDato > hastaEvento;
 	}
 
 }
