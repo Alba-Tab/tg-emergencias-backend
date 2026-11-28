@@ -3,9 +3,12 @@ package com.uem.ambulancias.emergencias.service;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -28,6 +31,7 @@ import com.uem.ambulancias.flota.domain.TipoUnidad;
 import com.uem.ambulancias.flota.repository.AmbulanciaRepository;
 import com.uem.ambulancias.flota.service.ServicioParamedicoService;
 import com.uem.ambulancias.flota.service.TurnoService;
+import com.uem.ambulancias.protocolo.domain.Prioridad;
 import com.uem.ambulancias.usuarios.domain.Usuario;
 
 import lombok.RequiredArgsConstructor;
@@ -104,8 +108,10 @@ public class AsignadorDeIncidentes {
 	}
 
 	/**
-	 * Una unidad quedó libre: se le ofrecen los incidentes a los que les falta una, del que lleva más tiempo al más
-	 * nuevo. Al que ya se había quedado sin candidatas se le abre una ronda nueva, porque ahora sí hay a quién pedirle.
+	 * Una unidad quedó libre: se le ofrecen los incidentes a los que les falta una, en el orden en que los atendería
+	 * una central (ver {@link #ordenDeAtencion}). Al que ya se había quedado sin candidatas se le abre una ronda nueva,
+	 * porque ahora sí hay a quién pedirle. Los incidentes se bloquean en el orden en que los trae la consulta, como
+	 * siempre, y recién después se reordenan.
 	 */
 	@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
 	@Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -113,10 +119,39 @@ public class AsignadorDeIncidentes {
 		if (ajustes.modo() != ModoDeDespacho.ASIGNACION) {
 			return;
 		}
-		for (Long esperando : incidentes.buscarIdsQuePuedenNecesitarUnidad()) {
-			incidentes.buscarParaActualizar(esperando)
-					.ifPresent(incidente -> ofrecer(incidente, seQuedoSinCandidatas(incidente)));
+		Map<Long, Incidente> bloqueados = new LinkedHashMap<>();
+		List<Esperando> esperando = new ArrayList<>();
+		for (Long id : incidentes.buscarIdsQuePuedenNecesitarUnidad()) {
+			incidentes.buscarParaActualizar(id).ifPresent(incidente -> {
+				bloqueados.put(incidente.getId(), incidente);
+				esperando.add(new Esperando(incidente.getId(), incidente.getPrioridad(),
+						atenciones.existeActivaPorIncidente(incidente.getId())));
+			});
 		}
+		esperando.sort(ordenDeAtencion());
+		for (Esperando caso : esperando) {
+			Incidente incidente = bloqueados.get(caso.incidenteId());
+			ofrecer(incidente, seQuedoSinCandidatas(incidente));
+		}
+	}
+
+	/**
+	 * Un incidente que espera una unidad, con lo que hace falta para ordenarlo.
+	 *
+	 * @param tieneUnidad si ya tiene alguna unidad en camino o trabajando
+	 */
+	record Esperando(Long incidenteId, Prioridad prioridad, boolean tieneUnidad) {
+	}
+
+	/**
+	 * Cómo se reparte una unidad que se libera: primero los incidentes que no tienen a nadie, después los que ya
+	 * tienen una y piden otra. Dentro de cada grupo, el más urgente, y a igual urgencia, el que espera hace más tiempo.
+	 * Una central no le manda una segunda ambulancia a quien ya está siendo atendido mientras otro no tiene ninguna.
+	 */
+	static Comparator<Esperando> ordenDeAtencion() {
+		return Comparator.comparing(Esperando::tieneUnidad)
+				.thenComparing(caso -> -Prioridad.nivelDe(caso.prioridad()))
+				.thenComparing(Esperando::incidenteId);
 	}
 
 	/** La asignación que la unidad en turno de ese paramédico tiene esperando respuesta, si tiene alguna. */
@@ -235,6 +270,10 @@ public class AsignadorDeIncidentes {
 	 * Cuenta lo que el incidente ya tiene: las unidades que fueron y no cancelaron, y las que tienen la asignación
 	 * esperando respuesta. Un incidente abierto que no tiene a nadie en camino ni trabajando necesita al menos una,
 	 * aunque por el caso ya hayan pasado otras.
+	 *
+	 * <p>Si una unidad ya llegó al lugar, el tipo pedido deja de buscarse: la tripulación vuelve a clasificar al
+	 * paciente allí, y si necesita una de más soporte la pide ella. Las unidades que faltan por cantidad sí se siguen
+	 * buscando.
 	 */
 	private Necesidad necesidadDe(Incidente incidente, List<OfertaDeIncidente> pendientes) {
 		List<TipoUnidad> enElCaso = atenciones.buscarTiposDeUnidadVigentes(incidente.getId());
@@ -245,6 +284,7 @@ public class AsignadorDeIncidentes {
 		}
 		TipoUnidad tipoMinimo = incidente.getTipoMinimoRequerido();
 		boolean faltaTipo = tipoMinimo != null
+				&& !atenciones.existeLlegadaVigentePorIncidente(incidente.getId())
 				&& enElCaso.stream().noneMatch(tipo -> tipo.cubreA(tipoMinimo))
 				&& pendientes.stream().noneMatch(pendiente -> cubre(pendiente, tipoMinimo));
 		return new Necesidad(Math.max(faltan, 0), faltaTipo);
@@ -279,7 +319,9 @@ public class AsignadorDeIncidentes {
 		List<TipoUnidad> enElCaso = atenciones.buscarTiposDeUnidadVigentes(incidente.getId());
 		TipoUnidad tipoMinimo = incidente.getTipoMinimoRequerido();
 		int lugares = incidente.getUnidadesRequeridas() - enElCaso.size();
-		boolean tipoCubierto = tipoMinimo == null || enElCaso.stream().anyMatch(tipo -> tipo.cubreA(tipoMinimo));
+		// Con una unidad en el lugar el tipo ya no se busca (ver necesidadDe): la que venía solo por el tipo sobra.
+		boolean tipoCubierto = tipoMinimo == null || enElCaso.stream().anyMatch(tipo -> tipo.cubreA(tipoMinimo))
+				|| atenciones.existeLlegadaVigentePorIncidente(incidente.getId());
 		List<OfertaDeIncidente> quedan = new ArrayList<>();
 		for (OfertaDeIncidente pendiente : pendientes) {
 			boolean alcanzaElTipo = tipoMinimo != null && cubre(pendiente, tipoMinimo);
